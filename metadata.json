@@ -1,0 +1,6 @@
+{
+  "name": "Solaris Ridge",
+  "description": "High-graphics 3D rollercoaster game with an interactive track builder, real energy-based physics, multiple camera views, and a persistent high scoreboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
