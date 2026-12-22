@@ -54,11 +54,23 @@ test('all 4 preset tracks are closed, smooth, and stay safely above terrain and 
   }
 });
 
-test('Crimson Loop contains at least one true vertical inversion', () => {
-  const crimson = getPresetTracks().find((t) => t.id === 'crimson-loop');
+test('Crimson Loop has twin vertical inversions and Alpine Tempest has a corkscrew inversion', () => {
+  const presets = getPresetTracks();
+  const crimson = presets.find((t) => t.id === 'crimson-loop');
   assert.ok(crimson);
-  const analysis = analyzeTrack(crimson);
-  assert.ok(analysis.inversionCount >= 1, `Expected >= 1 inversion, got ${analysis.inversionCount}`);
+  const crimsonAnalysis = analyzeTrack(crimson);
+  assert.ok(
+    crimsonAnalysis.inversionCount >= 2,
+    `Expected >= 2 inversions on Crimson Loop, got ${crimsonAnalysis.inversionCount}`
+  );
+
+  const alpine = presets.find((t) => t.id === 'alpine-tempest');
+  assert.ok(alpine);
+  const alpineAnalysis = analyzeTrack(alpine);
+  assert.ok(
+    alpineAnalysis.inversionCount >= 1,
+    `Expected >= 1 corkscrew inversion on Alpine Tempest, got ${alpineAnalysis.inversionCount}`
+  );
 });
 
 test('physics accelerates downhill, slows under braking, and wraps closed loop', () => {
@@ -140,6 +152,8 @@ test('appendBuilderPiece adds sculpted nodes safely for all builder piece types'
     'banked_turn_right',
     'boost',
     'loop',
+    'double_loop',
+    'corkscrew',
     'helix_up',
     'brake',
   ] as const;
@@ -151,6 +165,33 @@ test('appendBuilderPiece adds sculpted nodes safely for all builder piece types'
       assert.ok(Number.isFinite(node.x) && Number.isFinite(node.y) && Number.isFinite(node.z));
     }
   }
+
+  // Verify double_loop produces >= 2 true inversions and corkscrew produces >= 1
+  const dlTrack = {
+    id: 'test-dl',
+    name: 'Test Double Loop',
+    subtitle: '',
+    accentColor: '#fff',
+    railColor: '#f00',
+    supportColor: '#333',
+    closed: false,
+    isCustom: true,
+    nodes: appendBuilderPiece(baseNodes, 'double_loop'),
+  };
+  assert.ok(analyzeTrack(dlTrack).inversionCount >= 2, 'double_loop must yield >= 2 inversions');
+
+  const csTrack = {
+    id: 'test-cs',
+    name: 'Test Corkscrew',
+    subtitle: '',
+    accentColor: '#fff',
+    railColor: '#0af',
+    supportColor: '#333',
+    closed: false,
+    isCustom: true,
+    nodes: appendBuilderPiece(baseNodes, 'corkscrew'),
+  };
+  assert.ok(analyzeTrack(csTrack).inversionCount >= 1, 'corkscrew must yield >= 1 inversion');
 });
 
 test('rainstorm and snowstorm alter speed, braking, and lateral wind gust forces', () => {

@@ -22,23 +22,29 @@ import {
   saveDailyProgress,
 } from './game/daily';
 import { loadSeason, saveSeason, SEASON_ORDER } from './game/seasons';
+import { getPhotoFilterCss } from './game/ghost';
+import { cycleTrailStyle, loadTrailConfig, saveTrailConfig } from './game/trails';
 import type {
   AudioMix,
   BuilderPieceId,
   DailyProgress,
   GameMode,
   LiveTelemetry,
+  PhotoFilterId,
   RideResults,
   ScoreEntry,
   SeasonMode,
   TimeOfDay,
   TrackDefinition,
   TrackNode,
+  TrailConfig,
   WeatherMode,
 } from './game/types';
 import { TitleOverlay } from './components/TitleOverlay';
 import { RideHud } from './components/RideHud';
 import { BuilderDock } from './components/BuilderDock';
+import { PhotoModeDock } from './components/PhotoModeDock';
+import { SpeedFxOverlay } from './components/SpeedFxOverlay';
 import { ScoreboardModal } from './components/ScoreboardModal';
 import { DailyChallengeModal } from './components/DailyChallengeModal';
 import { PauseModal, ResultsModal, type DailyResultBanner } from './components/StatusModal';
@@ -68,6 +74,9 @@ const INITIAL_TELEMETRY: LiveTelemetry = {
   weather: 'clear',
   weatherMultiplier: 1,
   windGust: 0,
+  ghostActive: false,
+  ghostKind: null,
+  ghostDeltaM: null,
 };
 
 export default function App() {
@@ -92,12 +101,22 @@ export default function App() {
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('golden');
   const [weather, setWeather] = useState<WeatherMode>('clear');
   const [season, setSeason] = useState<SeasonMode>(() => loadSeason());
+  const [trailConfig, setTrailConfig] = useState<TrailConfig>(() => loadTrailConfig());
   const [audioMix, setAudioMix] = useState<AudioMix>(() => loadAudioMix());
   const [telemetry, setTelemetry] = useState<LiveTelemetry>(INITIAL_TELEMETRY);
   const [results, setResults] = useState<RideResults | null>(null);
   const [scores, setScores] = useState<ScoreEntry[]>(() => loadScores());
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
+
+  // Ghost Replay & Photo Mode state
+  const [ghostEnabled, setGhostEnabled] = useState(true);
+  const [photoFilter, setPhotoFilter] = useState<PhotoFilterId>('natural');
+  const [photoFov, setPhotoFov] = useState(54);
+  const [photoRollDeg, setPhotoRollDeg] = useState(0);
+  const [photoHideUi, setPhotoHideUi] = useState(false);
+  const [photoFlash, setPhotoFlash] = useState(false);
+  const [photoToast, setPhotoToast] = useState(false);
 
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<CoasterEngine | null>(null);
@@ -158,7 +177,8 @@ export default function App() {
         },
         onSelectNode: (nodeId) => setSelectedNodeId(nodeId),
       },
-      season
+      season,
+      trailConfig
     );
     engineRef.current = engine;
     engine.setAudioMix(audioMix);
@@ -246,6 +266,24 @@ export default function App() {
     });
   }, []);
 
+  const handleChangeTrailConfig = useCallback((patch: Partial<TrailConfig>) => {
+    setTrailConfig((prev) => {
+      const next: TrailConfig = { ...prev, ...patch };
+      saveTrailConfig(next);
+      engineRef.current?.setTrailConfig(next);
+      return next;
+    });
+  }, []);
+
+  const handleCycleTrailStyle = useCallback(() => {
+    setTrailConfig((prev) => {
+      const next: TrailConfig = { ...prev, style: cycleTrailStyle(prev.style) };
+      saveTrailConfig(next);
+      engineRef.current?.setTrailConfig(next);
+      return next;
+    });
+  }, []);
+
   const handleChangeAudioMix = useCallback((nextMix: AudioMix) => {
     setAudioMix(nextMix);
     saveAudioMix(nextMix);
@@ -308,6 +346,55 @@ export default function App() {
   const handleCycleCamera = useCallback(() => {
     engineRef.current?.cycleCamera();
   }, []);
+
+  const handleToggleGhost = useCallback(() => {
+    const next = engineRef.current?.toggleGhost();
+    if (typeof next === 'boolean') {
+      setGhostEnabled(next);
+    } else {
+      setGhostEnabled((v) => !v);
+    }
+  }, []);
+
+  const handleOpenPhotoMode = useCallback(() => {
+    setPhotoHideUi(false);
+    setPhotoRollDeg(0);
+    engineRef.current?.setPhotoParams(photoFov, 0);
+    switchMode('photo');
+  }, [photoFov, switchMode]);
+
+  const handleExitPhotoMode = useCallback(() => {
+    setPhotoHideUi(false);
+    switchMode('playing');
+  }, [switchMode]);
+
+  const handleChangePhotoFov = useCallback((fov: number) => {
+    setPhotoFov(fov);
+    engineRef.current?.setPhotoParams(fov, photoRollDeg);
+  }, [photoRollDeg]);
+
+  const handleChangePhotoRoll = useCallback((rollDeg: number) => {
+    setPhotoRollDeg(rollDeg);
+    engineRef.current?.setPhotoParams(photoFov, rollDeg);
+  }, [photoFov]);
+
+  const handleCapturePhoto = useCallback(() => {
+    const filterCss = getPhotoFilterCss(photoFilter);
+    const dataUrl = engineRef.current?.capturePhotoDataUrl(filterCss);
+    if (!dataUrl) return;
+    const slug = activeTrack.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `solaris-ridge-${slug}-${Date.now()}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    setPhotoFlash(true);
+    setPhotoToast(true);
+    window.setTimeout(() => setPhotoFlash(false), 140);
+    window.setTimeout(() => setPhotoToast(false), 1800);
+  }, [activeTrack.name, photoFilter]);
 
   // Builder operations
   const handleAppendPiece = useCallback(
@@ -485,6 +572,11 @@ export default function App() {
         return;
       }
 
+      if (e.code === 'KeyT') {
+        handleCycleTrailStyle();
+        return;
+      }
+
       if (dailyModalOpen) {
         if (e.code === 'Escape') {
           setDailyModalOpen(false);
@@ -515,6 +607,22 @@ export default function App() {
           switchMode('builder');
         } else if (e.code === 'KeyH') {
           handleOpenScores('all');
+        } else if (e.code === 'KeyG') {
+          handleToggleGhost();
+        } else if (e.code === 'KeyF') {
+          handleOpenPhotoMode();
+        }
+        return;
+      }
+
+      if (cur === 'photo') {
+        if (e.code === 'Escape' || e.code === 'KeyF') {
+          handleExitPhotoMode();
+        } else if (e.code === 'KeyH') {
+          setPhotoHideUi((v) => !v);
+        } else if (e.code === 'Enter') {
+          e.preventDefault();
+          handleCapturePhoto();
         }
         return;
       }
@@ -522,6 +630,10 @@ export default function App() {
       if (cur === 'paused') {
         if (e.code === 'Escape' || e.code === 'KeyP' || e.code === 'Enter') {
           switchMode('playing');
+        } else if (e.code === 'KeyG') {
+          handleToggleGhost();
+        } else if (e.code === 'KeyF') {
+          handleOpenPhotoMode();
         }
         return;
       }
@@ -544,11 +656,16 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     dailyModalOpen,
+    handleCapturePhoto,
     handleCycleCamera,
     handleCycleSeason,
+    handleCycleTrailStyle,
     handleCycleWeather,
+    handleExitPhotoMode,
+    handleOpenPhotoMode,
     handleOpenScores,
     handleStartRide,
+    handleToggleGhost,
     handleToggleMute,
     switchMode,
   ]);
@@ -560,7 +677,36 @@ export default function App() {
         ref={mountRef}
         data-testid="coaster-canvas"
         className="w-full h-full"
+        style={{
+          filter: mode === 'photo' ? getPhotoFilterCss(photoFilter) : 'none',
+        }}
       />
+
+      {/* Lightweight radial motion-streak & chromatic prism overlay for speed feedback */}
+      <SpeedFxOverlay
+        mode={mode}
+        speedKmh={telemetry.speedKmh}
+        boosting={telemetry.boosting}
+        verticalG={telemetry.verticalG}
+      />
+
+      {/* Camera shutter flash feedback on PNG capture */}
+      {photoFlash && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-50 bg-white/85 pointer-events-none"
+        />
+      )}
+
+      {/* Photo saved confirmation toast */}
+      {photoToast && (
+        <div
+          className="fixed top-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg border border-emerald-400/40 text-xs font-semibold text-emerald-200 pointer-events-none shadow-lg"
+          style={{ background: 'rgba(11, 17, 26, 0.92)' }}
+        >
+          Photo saved
+        </div>
+      )}
 
       {mode === 'title' && !dailyModalOpen && (
         <TitleOverlay
@@ -571,6 +717,7 @@ export default function App() {
           season={season}
           audioMix={audioMix}
           muted={muted}
+          trailConfig={trailConfig}
           dailyChallenge={dailyChallenge}
           dailyStreak={dailyProgress.streak}
           todayMedal={todayMedal}
@@ -578,6 +725,7 @@ export default function App() {
           onSelectTimeOfDay={handleSelectTimeOfDay}
           onSelectWeather={handleSelectWeather}
           onSelectSeason={handleSelectSeason}
+          onChangeTrailConfig={handleChangeTrailConfig}
           onChangeAudioMix={handleChangeAudioMix}
           onToggleMute={handleToggleMute}
           onStartRide={() => {
@@ -611,15 +759,39 @@ export default function App() {
           muted={muted}
           dailyChallenge={isDailyRun ? dailyChallenge : null}
           weatherLocked={isDailyRun}
+          ghostEnabled={ghostEnabled}
+          trailConfig={trailConfig}
           onToggleMute={handleToggleMute}
           onChangeAudioMix={handleChangeAudioMix}
+          onChangeTrailConfig={handleChangeTrailConfig}
           onCycleWeather={handleCycleWeather}
           onCycleSeason={handleCycleSeason}
+          onToggleGhost={handleToggleGhost}
+          onOpenPhotoMode={handleOpenPhotoMode}
           onPause={() => switchMode('paused')}
           onRestart={handleStartRide}
           onCycleCamera={handleCycleCamera}
           onOpenBuilder={() => switchMode('builder')}
           onBackTitle={() => switchMode('title')}
+        />
+      )}
+
+      {mode === 'photo' && (
+        <PhotoModeDock
+          fov={photoFov}
+          rollDeg={photoRollDeg}
+          filter={photoFilter}
+          timeOfDay={timeOfDay}
+          season={season}
+          hideUi={photoHideUi}
+          onChangeFov={handleChangePhotoFov}
+          onChangeRoll={handleChangePhotoRoll}
+          onSelectFilter={setPhotoFilter}
+          onSelectTimeOfDay={handleSelectTimeOfDay}
+          onSelectSeason={handleSelectSeason}
+          onToggleHideUi={() => setPhotoHideUi((v) => !v)}
+          onCapture={handleCapturePhoto}
+          onExit={handleExitPhotoMode}
         />
       )}
 
@@ -651,10 +823,15 @@ export default function App() {
           audioMix={audioMix}
           muted={muted}
           weatherLocked={isDailyRun}
+          ghostEnabled={ghostEnabled}
+          trailConfig={trailConfig}
           onSelectWeather={handleSelectWeather}
           onSelectSeason={handleSelectSeason}
+          onChangeTrailConfig={handleChangeTrailConfig}
           onChangeAudioMix={handleChangeAudioMix}
           onToggleMute={handleToggleMute}
+          onToggleGhost={handleToggleGhost}
+          onOpenPhotoMode={handleOpenPhotoMode}
           onResume={() => switchMode('playing')}
           onRestart={handleStartRide}
           onOpenBuilder={() => switchMode('builder')}

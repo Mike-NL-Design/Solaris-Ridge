@@ -5,6 +5,7 @@ import { Sky } from 'three/addons/objects/Sky.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 import type {
@@ -12,6 +13,8 @@ import type {
   CameraMode,
   CoasterSimState,
   GameMode,
+  GhostFrame,
+  GhostRun,
   LiveTelemetry,
   RideResults,
   SeasonMode,
@@ -19,6 +22,7 @@ import type {
   TimeOfDay,
   TrackDefinition,
   TrackSample,
+  TrailConfig,
   WeatherMode,
 } from './types';
 import {
@@ -33,15 +37,32 @@ import {
   computeTickScore,
   getWeatherMultiplier,
 } from './scoring';
+import {
+  computeGhostDeltaM,
+  generatePaceGhostRun,
+  getSavedGhostForTrack,
+  GHOST_SAMPLE_INTERVAL,
+  sampleGhostAtTime,
+  saveBestGhostRun,
+} from './ghost';
+import {
+  computeTrailSpawnParams,
+  DEFAULT_TRAIL_CONFIG,
+  getTrailStyleDef,
+  sampleTrailRgb,
+} from './trails';
+import { computeSpeedFxParams, SpeedFxShader } from './speedFx';
 import { LAKE_LEVEL, terrainHeightAt } from './terrain';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 import {
   buildAlpineScenery,
   buildCoasterTrain,
   buildFerrisWheel,
+  buildGhostTrain,
   buildStationHouse,
   buildTrackMeshGroup,
   type AlpineSceneryBuild,
+  type GhostTrainRig,
   type StationHouseBuild,
   type TrackMeshBuild,
   type TrainRig,
@@ -68,9 +89,12 @@ interface Particle {
   r: number;
   g: number;
   b: number;
+  gravity: number;
+  drag: number;
 }
 
-const PARTICLE_POOL_SIZE = 280;
+const PARTICLE_POOL_SIZE = 380;
+const SMOKE_POOL_SIZE = 240;
 const RAIN_COUNT = 1300;
 const SNOW_COUNT = 1350;
 const SEASON_PARTICLE_MAX = 520;
@@ -117,6 +141,11 @@ export class CoasterEngine {
   private controls: OrbitControls;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private speedFxPass: ShaderPass | null = null;
+  private smoothBlurFx = 0;
+  private smoothChromaticFx = 0;
+  private smoothVignetteFx = 0;
+  private wasInverted = false;
   private sky: Sky;
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -163,6 +192,25 @@ export class CoasterEngine {
   private trackBuild: TrackMeshBuild | null = null;
   private sceneryGroup: THREE.Group | null = null;
   private trainRig: TrainRig | null = null;
+  private ghostRig: GhostTrainRig | null = null;
+  private ghostEnabled = true;
+  private activeGhost: GhostRun | null = null;
+  private ghostFramesRecorded: GhostFrame[] = [];
+  private nextGhostSampleT = GHOST_SAMPLE_INTERVAL;
+  private lastGhostDeltaM: number | null = null;
+  private ghostCurrentlyVisible = false;
+
+  // Photo Mode camera state backup & parameters
+  private photoFov = 54;
+  private photoRollDeg = 0;
+  private prePhotoState: {
+    pos: THREE.Vector3;
+    quat: THREE.Quaternion;
+    up: THREE.Vector3;
+    target: THREE.Vector3;
+    fov: number;
+    prevMode: GameMode;
+  } | null = null;
 
   // Builder node handles
   private builderGroup = new THREE.Group();
@@ -171,13 +219,27 @@ export class CoasterEngine {
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
 
-  // Pooled particles
+  // Pooled additive particles (Neon Sparks, Plasma Comet, Ring Bursts, Carve Sparks)
   private particles: Particle[] = [];
   private particleCursor = 0;
   private particlePositions: Float32Array;
   private particleColors: Float32Array;
   private particleGeo: THREE.BufferGeometry;
+  private particleMat: THREE.PointsMaterial;
   private particlePoints: THREE.Points;
+
+  // Dedicated normal-blended volumetric smoke/mist pool (Smoke Flares, Frost Mist)
+  private smokeParticles: Particle[] = [];
+  private smokeCursor = 0;
+  private smokePositions: Float32Array;
+  private smokeColors: Float32Array;
+  private smokeGeo: THREE.BufferGeometry;
+  private smokeMat: THREE.PointsMaterial;
+  private smokePoints: THREE.Points;
+
+  // Custom cart trail configuration & spawn accumulator
+  private trailConfig: TrailConfig = { ...DEFAULT_TRAIL_CONFIG };
+  private trailEmitAccum = 0;
 
   // Simulation & input state
   private mode: GameMode = 'title';
@@ -220,12 +282,14 @@ export class CoasterEngine {
     container: HTMLElement,
     initialTrack: TrackDefinition,
     callbacks: EngineCallbacks,
-    initialSeason: SeasonMode = 'summer'
+    initialSeason: SeasonMode = 'summer',
+    initialTrail: TrailConfig = DEFAULT_TRAIL_CONFIG
   ) {
     this.container = container;
     this.track = initialTrack;
     this.callbacks = callbacks;
     this.season = initialSeason;
+    this.trailConfig = { ...initialTrail };
     this.isSoftwareGl = detectSoftwareGl();
 
     // 1. Renderer
@@ -316,7 +380,7 @@ export class CoasterEngine {
 
     this.scene.add(this.builderGroup);
 
-    // 7. Pooled Particle System
+    // 7. Pooled Additive Particle System (Neon Sparks, Plasma Comet, Bursts)
     for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
       this.particles.push({
         active: false,
@@ -331,6 +395,8 @@ export class CoasterEngine {
         r: 1,
         g: 1,
         b: 1,
+        gravity: -4.2,
+        drag: 0,
       });
     }
     this.particlePositions = new Float32Array(PARTICLE_POOL_SIZE * 3);
@@ -338,18 +404,56 @@ export class CoasterEngine {
     this.particleGeo = new THREE.BufferGeometry();
     this.particleGeo.setAttribute('position', new THREE.BufferAttribute(this.particlePositions, 3));
     this.particleGeo.setAttribute('color', new THREE.BufferAttribute(this.particleColors, 3));
-    const pMat = new THREE.PointsMaterial({
-      size: 0.75,
+    this.particleMat = new THREE.PointsMaterial({
+      size: 0.9,
       map: this.textures.glowSprite,
       vertexColors: true,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.particlePoints = new THREE.Points(this.particleGeo, pMat);
+    this.particlePoints = new THREE.Points(this.particleGeo, this.particleMat);
     this.particlePoints.frustumCulled = false;
     this.scene.add(this.particlePoints);
+
+    // 7a. Dedicated Normal-Blended Volumetric Smoke/Mist Pool (visible in bright daylight)
+    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
+      this.smokeParticles.push({
+        active: false,
+        life: 0,
+        maxLife: 1,
+        x: 0,
+        y: -999,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        r: 1,
+        g: 1,
+        b: 1,
+        gravity: 2.8,
+        drag: 2.4,
+      });
+    }
+    this.smokePositions = new Float32Array(SMOKE_POOL_SIZE * 3);
+    this.smokeColors = new Float32Array(SMOKE_POOL_SIZE * 3);
+    this.smokeGeo = new THREE.BufferGeometry();
+    this.smokeGeo.setAttribute('position', new THREE.BufferAttribute(this.smokePositions, 3));
+    this.smokeGeo.setAttribute('color', new THREE.BufferAttribute(this.smokeColors, 3));
+    this.smokeMat = new THREE.PointsMaterial({
+      size: 4.2,
+      map: this.textures.snowSprite,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.NormalBlending,
+      depthWrite: false,
+    });
+    this.smokePoints = new THREE.Points(this.smokeGeo, this.smokeMat);
+    this.smokePoints.frustumCulled = false;
+    this.scene.add(this.smokePoints);
+    this.syncTrailMaterial();
 
     // 7b. 3D Weather systems (falling rain streaks, drifting snow, lightning bolt)
     this.buildWeatherSystems();
@@ -365,6 +469,8 @@ export class CoasterEngine {
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.24, 0.42, 0.9);
       this.composer.addPass(this.bloomPass);
+      this.speedFxPass = new ShaderPass(SpeedFxShader);
+      this.composer.addPass(this.speedFxPass);
       this.composer.addPass(new OutputPass());
       this.renderer.compile(this.scene, this.camera);
     }
@@ -1084,9 +1190,105 @@ export class CoasterEngine {
     this.trainRig = buildCoasterTrain(this.textures, track.accentColor);
     this.trainRig.cars.forEach((c) => this.scene.add(c));
 
+    if (this.ghostRig) {
+      this.ghostRig.cars.forEach((c) => this.scene.remove(c));
+      this.ghostRig.dispose();
+      this.ghostRig = null;
+    }
+    this.ghostRig = buildGhostTrain(0x38bdf8);
+    this.ghostRig.cars.forEach((c) => this.scene.add(c));
+    this.refreshActiveGhost();
+
     this.rebuildBuilderHandles();
     this.resetRideState();
     this.positionTrainAt(this.sim.distanceM);
+  }
+
+  private refreshActiveGhost(): void {
+    if (this.samples.length < 2 || this.totalLength <= 0) {
+      this.activeGhost = null;
+      return;
+    }
+    const savedPb = getSavedGhostForTrack(this.track.id);
+    if (savedPb) {
+      this.activeGhost = savedPb;
+      this.ghostRig?.setColor(0xfbbf24); // Gold holographic Personal Best ghost
+    } else {
+      this.activeGhost = generatePaceGhostRun(
+        this.track.id,
+        this.samples,
+        this.totalLength,
+        this.track.closed,
+        'clear'
+      );
+      this.ghostRig?.setColor(0x38bdf8); // Cyan holographic physics Pace ghost
+    }
+  }
+
+  public setGhostEnabled(enabled: boolean): void {
+    this.ghostEnabled = enabled;
+    if (!enabled) {
+      this.ghostRig?.setVisible(false);
+      this.ghostCurrentlyVisible = false;
+      this.lastGhostDeltaM = null;
+    }
+    this.emitTelemetryNow();
+  }
+
+  public toggleGhost(): boolean {
+    this.setGhostEnabled(!this.ghostEnabled);
+    return this.ghostEnabled;
+  }
+
+  public setTrailConfig(config: TrailConfig): void {
+    this.trailConfig = { ...config };
+    this.syncTrailMaterial();
+  }
+
+  private syncTrailMaterial(): void {
+    if (this.trailConfig.style === 'comet_plasma') {
+      this.particleMat.size = 1.25;
+      this.particleMat.opacity = 0.98;
+    } else {
+      this.particleMat.size = 0.9;
+      this.particleMat.opacity = 0.95;
+    }
+
+    if (this.trailConfig.style === 'frost_mist') {
+      this.smokeMat.size = 3.1;
+      this.smokeMat.opacity = 0.65;
+    } else {
+      this.smokeMat.size = 5.6;
+      this.smokeMat.opacity = 0.82;
+    }
+  }
+
+  public setPhotoParams(fov: number, rollDeg: number): void {
+    this.photoFov = Math.max(24, Math.min(92, fov));
+    this.photoRollDeg = Math.max(-25, Math.min(25, rollDeg));
+    if (this.mode === 'photo') {
+      this.camera.fov = this.photoFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public capturePhotoDataUrl(filterCss = 'none'): string {
+    // Render one fresh frame directly to WebGL buffer before compositing with active color grade
+    if (this.composer && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+    const srcCanvas = this.renderer.domElement;
+    const out = document.createElement('canvas');
+    out.width = srcCanvas.width;
+    out.height = srcCanvas.height;
+    const ctx = out.getContext('2d');
+    if (ctx) {
+      ctx.filter = filterCss && filterCss !== 'none' ? filterCss : 'none';
+      ctx.drawImage(srcCanvas, 0, 0, out.width, out.height);
+    }
+    return out.toDataURL('image/png');
   }
 
   private rebuildBuilderHandles(): void {
@@ -1151,6 +1353,70 @@ export class CoasterEngine {
     this.builderGroup.visible = mode === 'builder';
     this.keys.clear();
 
+    if (mode === 'photo') {
+      this.audio.silenceLoops();
+      // Back up exact active ride camera so exiting Photo Mode returns seamlessly
+      this.prePhotoState = {
+        pos: this.camera.position.clone(),
+        quat: this.camera.quaternion.clone(),
+        up: this.camera.up.clone(),
+        target: this.controls.target.clone(),
+        fov: this.camera.fov,
+        prevMode: prev === 'paused' ? 'playing' : prev,
+      };
+      this.photoFov = Math.round(Math.max(24, Math.min(92, this.camera.fov)));
+      this.photoRollDeg = 0;
+
+      // Center free OrbitControls right on the lead coaster wagon so player can orbit hero angles
+      const leadCar = this.trainRig?.cars[0];
+      if (leadCar) {
+        const cur = sampleAtDistance(
+          this.samples,
+          this.totalLength,
+          this.track.closed,
+          this.sim.distanceM
+        );
+        this.controls.target.set(leadCar.position.x, leadCar.position.y + 1.0, leadCar.position.z);
+        if (this.cameraMode === 'first_person') {
+          if (cur.segmentType === 'station') {
+            // Frame from low front-right inside the open launch corridor clear of the station roof
+            this.camera.position.set(
+              cur.pos.x + cur.tangent.x * 13.5 - cur.binormal.x * 3.6 + cur.normal.x * 1.9,
+              Math.max(LAKE_LEVEL + 2.2, cur.pos.y + 1.9),
+              cur.pos.z + cur.tangent.z * 13.5 - cur.binormal.z * 3.6 + cur.normal.z * 1.9
+            );
+          } else {
+            // Dramatic front-3/4 exterior track shot
+            this.camera.position.set(
+              cur.pos.x + cur.tangent.x * 10 - cur.binormal.x * 8.5 + cur.normal.x * 3.2,
+              Math.max(
+                LAKE_LEVEL + 2.6,
+                cur.pos.y + cur.tangent.y * 10 - cur.binormal.y * 8.5 + cur.normal.y * 3.2 + 1.0
+              ),
+              cur.pos.z + cur.tangent.z * 10 - cur.binormal.z * 8.5 + cur.normal.z * 3.2
+            );
+          }
+        }
+      }
+      this.camera.up.copy(_camUp);
+      this.camera.fov = this.photoFov;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+      this.syncCockpitVisibility();
+      this.controls.update();
+      return;
+    }
+
+    if (prev === 'photo' && this.prePhotoState) {
+      this.camera.position.copy(this.prePhotoState.pos);
+      this.camera.quaternion.copy(this.prePhotoState.quat);
+      this.camera.up.copy(this.prePhotoState.up);
+      this.controls.target.copy(this.prePhotoState.target);
+      this.camera.fov = this.prePhotoState.fov;
+      this.camera.updateProjectionMatrix();
+      this.prePhotoState = null;
+    }
+
     if (mode === 'playing') {
       this.audio.unlock();
       if (prev === 'title' || prev === 'builder' || prev === 'gameover' || prev === 'scores') {
@@ -1158,9 +1424,12 @@ export class CoasterEngine {
       }
       this.controls.enabled = this.cameraMode === 'overview';
       this.syncCockpitVisibility();
-      this.snapCameraToTrain();
+      if (prev !== 'photo') {
+        this.snapCameraToTrain();
+      }
     } else if (mode === 'builder') {
       this.audio.silenceLoops();
+      this.ghostRig?.setVisible(false);
       this.controls.enabled = true;
       this.controls.target.set(12, 16, -24);
       this.camera.position.set(-85, 76, 88);
@@ -1174,6 +1443,7 @@ export class CoasterEngine {
       this.syncCockpitVisibility();
     } else if (mode === 'title') {
       this.audio.silenceLoops();
+      this.ghostRig?.setVisible(false);
       this.controls.enabled = false;
       this.syncCockpitVisibility();
       this.resetRideState();
@@ -1182,6 +1452,7 @@ export class CoasterEngine {
 
   private syncCockpitVisibility(): void {
     if (!this.trainRig) return;
+    // In Photo Mode, always show the full exterior train & passengers so photos look cinematic
     const inWagon =
       this.cameraMode === 'first_person' && (this.mode === 'playing' || this.mode === 'paused');
     this.trainRig.cockpitGroup.visible = inWagon;
@@ -1239,6 +1510,21 @@ export class CoasterEngine {
     this.hitstopTimer = 0;
     this.peakWeatherMultiplier = getWeatherMultiplier(this.weather);
     this.weatherDominantTime = { clear: 0, rainstorm: 0, snowstorm: 0 };
+    this.ghostFramesRecorded = [{ t: 0, d: 0, v: this.sim.velocityMs }];
+    this.nextGhostSampleT = GHOST_SAMPLE_INTERVAL;
+    this.lastGhostDeltaM = null;
+    this.ghostCurrentlyVisible = false;
+    this.ghostRig?.setVisible(false);
+    this.trailEmitAccum = 0;
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      this.particles[i].active = false;
+      this.particlePositions[i * 3 + 1] = -9999;
+    }
+    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
+      this.smokeParticles[i].active = false;
+      this.smokePositions[i * 3 + 1] = -9999;
+    }
+    this.refreshActiveGhost();
     if (this.trackBuild) {
       for (const r of this.trackBuild.ringMeshes) {
         r.collected = false;
@@ -1300,6 +1586,27 @@ export class CoasterEngine {
     }
   }
 
+  private positionGhostAt(leadDist: number): void {
+    if (!this.ghostRig || this.samples.length < 2) return;
+    const spacing = 3.08;
+    for (let i = 0; i < this.ghostRig.cars.length; i++) {
+      const car = this.ghostRig.cars[i];
+      const s = sampleAtDistance(
+        this.samples,
+        this.totalLength,
+        this.track.closed,
+        leadDist - i * spacing
+      );
+      car.position.set(s.pos.x, s.pos.y, s.pos.z);
+
+      _xAxis.set(-s.binormal.x, -s.binormal.y, -s.binormal.z);
+      _yAxis.set(s.normal.x, s.normal.y, s.normal.z);
+      _zAxis.set(s.tangent.x, s.tangent.y, s.tangent.z);
+      _mat4.makeBasis(_xAxis, _yAxis, _zAxis);
+      car.quaternion.setFromRotationMatrix(_mat4);
+    }
+  }
+
   private spawnParticle(
     x: number,
     y: number,
@@ -1310,7 +1617,9 @@ export class CoasterEngine {
     r: number,
     g: number,
     b: number,
-    maxLife: number
+    maxLife: number,
+    gravity = -4.2,
+    drag = 0
   ): void {
     const p = this.particles[this.particleCursor];
     this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
@@ -1326,6 +1635,130 @@ export class CoasterEngine {
     p.r = r;
     p.g = g;
     p.b = b;
+    p.gravity = gravity;
+    p.drag = drag;
+  }
+
+  private spawnSmokeParticle(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    r: number,
+    g: number,
+    b: number,
+    maxLife: number,
+    gravity = 2.8,
+    drag = 2.4
+  ): void {
+    const p = this.smokeParticles[this.smokeCursor];
+    this.smokeCursor = (this.smokeCursor + 1) % SMOKE_POOL_SIZE;
+    p.active = true;
+    p.life = 0;
+    p.maxLife = maxLife;
+    p.x = x;
+    p.y = y;
+    p.z = z;
+    p.vx = vx;
+    p.vy = vy;
+    p.vz = vz;
+    p.r = r;
+    p.g = g;
+    p.b = b;
+    p.gravity = gravity;
+    p.drag = drag;
+  }
+
+  private emitCartTrail(dt: number, boosting: boolean, carving: boolean): void {
+    if (!this.trainRig || this.trainRig.cars.length === 0) return;
+    const speedKmh = this.sim.velocityMs * 3.6;
+    const params = computeTrailSpawnParams(this.trailConfig, speedKmh, boosting, carving);
+    if (params.mode === 'none' || params.rate <= 0) return;
+
+    this.trailEmitAccum += params.rate * dt;
+    const emitCount = Math.min(14, Math.floor(this.trailEmitAccum));
+    if (emitCount <= 0) return;
+    this.trailEmitAccum -= emitCount;
+
+    const styleDef = getTrailStyleDef(this.trailConfig.style);
+    const tailCar = this.trainRig.cars[this.trainRig.cars.length - 1];
+    const tailDist = this.track.closed
+      ? ((this.sim.distanceM - (this.trainRig.cars.length - 1) * 3.25) % this.totalLength +
+          this.totalLength) %
+        this.totalLength
+      : Math.max(0, this.sim.distanceM - (this.trainRig.cars.length - 1) * 3.25);
+    const tailSample = sampleAtDistance(
+      this.samples,
+      this.totalLength,
+      this.track.closed,
+      tailDist
+    );
+
+    const tx = tailSample.tangent.x;
+    const ty = tailSample.tangent.y;
+    const tz = tailSample.tangent.z;
+    const nx = tailSample.normal.x;
+    const ny = tailSample.normal.y;
+    const nz = tailSample.normal.z;
+    const bx = tailSample.binormal.x;
+    const by = tailSample.binormal.y;
+    const bz = tailSample.binormal.z;
+    const baseX = tailCar.position.x - tx * 1.45 + nx * 0.52;
+    const baseY = tailCar.position.y - ty * 1.45 + ny * 0.52;
+    const baseZ = tailCar.position.z - tz * 1.45 + nz * 0.52;
+
+    for (let i = 0; i < emitCount; i++) {
+      // Alternate twin left/right rear wingtip flare nozzles
+      const side = i % 2 === 0 ? -0.92 : 0.92;
+      const sx = baseX + bx * side + (Math.random() - 0.5) * 0.16;
+      const sy = baseY + by * side + (Math.random() - 0.5) * 0.16;
+      const sz = baseZ + bz * side + (Math.random() - 0.5) * 0.16;
+
+      const rgb = sampleTrailRgb(this.trailConfig.color, this.animTime + i * 0.03, Math.random());
+      const life = styleDef.lifeMin + Math.random() * (styleDef.lifeMax - styleDef.lifeMin);
+      const backSpeed = (boosting ? 9.5 : 4.2) + Math.random() * 2.8;
+      const sp = params.spread;
+
+      const vx = -tx * backSpeed + bx * (Math.random() - 0.5) * sp + nx * (Math.random() * sp * 0.55);
+      const vy = -ty * backSpeed + by * (Math.random() - 0.5) * sp + ny * (Math.random() * sp * 0.55);
+      const vz = -tz * backSpeed + bz * (Math.random() - 0.5) * sp + nz * (Math.random() * sp * 0.55);
+
+      if (params.mode === 'smoke') {
+        this.spawnSmokeParticle(
+          sx,
+          sy + 0.18,
+          sz,
+          vx * 0.55,
+          vy * 0.55 + (this.trailConfig.style === 'smoke_flare' ? 1.8 : 0.35),
+          vz * 0.55,
+          rgb.r,
+          rgb.g,
+          rgb.b,
+          life,
+          styleDef.gravity,
+          styleDef.drag
+        );
+      } else {
+        // Also scatter subtle extra shimmer if Frost or Sparks boosting
+        const upBoost = this.trailConfig.style === 'neon_sparks' ? 2.4 + Math.random() * 2.2 : 0.2;
+        this.spawnParticle(
+          sx,
+          sy,
+          sz,
+          vx,
+          vy + upBoost,
+          vz,
+          rgb.r,
+          rgb.g,
+          rgb.b,
+          life,
+          styleDef.gravity,
+          styleDef.drag
+        );
+      }
+    }
   }
 
   private spawnBurst(x: number, y: number, z: number, count: number, colorHex: number): void {
@@ -1344,7 +1777,9 @@ export class CoasterEngine {
         col.r,
         col.g,
         col.b,
-        0.55 + Math.random() * 0.45
+        0.55 + Math.random() * 0.45,
+        -4.2,
+        0.5
       );
     }
   }
@@ -1362,10 +1797,16 @@ export class CoasterEngine {
         this.particlePositions[i * 3 + 1] = -9999;
         continue;
       }
+      if (p.drag > 0) {
+        const damp = Math.max(0, 1 - p.drag * dt);
+        p.vx *= damp;
+        p.vy *= damp;
+        p.vz *= damp;
+      }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      p.vy -= 4.2 * dt;
+      p.vy += p.gravity * dt;
       const fade = 1 - p.life / p.maxLife;
       this.particlePositions[i * 3] = p.x;
       this.particlePositions[i * 3 + 1] = p.y;
@@ -1376,6 +1817,42 @@ export class CoasterEngine {
     }
     this.particleGeo.attributes.position.needsUpdate = true;
     this.particleGeo.attributes.color.needsUpdate = true;
+
+    for (let i = 0; i < SMOKE_POOL_SIZE; i++) {
+      const p = this.smokeParticles[i];
+      if (!p.active) {
+        this.smokePositions[i * 3 + 1] = -9999;
+        continue;
+      }
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        this.smokePositions[i * 3 + 1] = -9999;
+        continue;
+      }
+      if (p.drag > 0) {
+        const damp = Math.max(0, 1 - p.drag * dt);
+        p.vx *= damp;
+        p.vy *= damp;
+        p.vz *= damp;
+      }
+      // Subtle ambient cross-wind drift makes smoke flare plumes feel alive
+      p.vx += (this.windGust * 1.4 + Math.sin(this.animTime * 1.8 + i) * 0.4) * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      p.vy += p.gravity * dt;
+      const fade = 1 - p.life / p.maxLife;
+      const bright = 0.68 + fade * 0.32;
+      this.smokePositions[i * 3] = p.x;
+      this.smokePositions[i * 3 + 1] = p.y;
+      this.smokePositions[i * 3 + 2] = p.z;
+      this.smokeColors[i * 3] = p.r * bright;
+      this.smokeColors[i * 3 + 1] = p.g * bright;
+      this.smokeColors[i * 3 + 2] = p.b * bright;
+    }
+    this.smokeGeo.attributes.position.needsUpdate = true;
+    this.smokeGeo.attributes.color.needsUpdate = true;
   }
 
   private triggerCallout(text: string): void {
@@ -1433,6 +1910,19 @@ export class CoasterEngine {
 
     if (this.mode === 'builder') {
       this.controls.update();
+      return;
+    }
+
+    if (this.mode === 'photo') {
+      this.camera.up.copy(_camUp);
+      this.controls.update();
+      if (Math.abs(this.photoRollDeg) > 0.01) {
+        const rad = THREE.MathUtils.degToRad(this.photoRollDeg);
+        _v1.subVectors(this.controls.target, this.camera.position).normalize();
+        _quat.setFromAxisAngle(_v1, rad);
+        this.camera.up.applyQuaternion(_quat);
+        this.camera.lookAt(this.controls.target);
+      }
       return;
     }
 
@@ -1570,6 +2060,12 @@ export class CoasterEngine {
       weather: this.weather,
       weatherMultiplier: getWeatherMultiplier(this.weather),
       windGust: Number(this.windGust.toFixed(2)),
+      ghostActive: this.ghostEnabled && this.ghostCurrentlyVisible,
+      ghostKind: this.activeGhost?.kind ?? null,
+      ghostDeltaM:
+        this.ghostEnabled && this.ghostCurrentlyVisible && this.lastGhostDeltaM !== null
+          ? Math.round(this.lastGhostDeltaM)
+          : null,
     });
   }
 
@@ -1617,6 +2113,7 @@ export class CoasterEngine {
       });
       current = res.current;
       this.positionTrainAt(this.sim.distanceM);
+      this.emitCartTrail(simDt, false, this.sim.carving);
     } else if (this.mode === 'playing' && simDt > 0) {
       const boostHeld = this.keys.has('Space') || this.keys.has('KeyW') || this.keys.has('ArrowUp');
       const brakeHeld = this.keys.has('KeyS') || this.keys.has('ArrowDown');
@@ -1654,6 +2151,15 @@ export class CoasterEngine {
       if (res.hitAirtimeStart) {
         this.triggerCallout('Airtime!');
       }
+      const isInvertedNow = current.normal.y < -0.35;
+      if (isInvertedNow && !this.wasInverted) {
+        this.triggerCallout('Inversion!');
+        this.score += 180 * this.combo * wMult;
+        this.combo = Math.min(8, this.combo + 1);
+        this.maxCombo = Math.max(this.maxCombo, this.combo);
+        this.comboTimer = 5.5;
+      }
+      this.wasInverted = isInvertedNow;
       if (this.sim.boosting && Math.random() < 0.7) {
         this.spawnParticle(
           current.pos.x - current.tangent.x * 3,
@@ -1682,6 +2188,7 @@ export class CoasterEngine {
           0.35
         );
       }
+      this.emitCartTrail(simDt, this.sim.boosting, this.sim.carving);
 
       if (this.comboTimer > 0) {
         this.comboTimer -= simDt;
@@ -1695,6 +2202,48 @@ export class CoasterEngine {
 
       this.checkRingCaptures(current);
 
+      // Record player ghost frame at steady cadence for Personal Best replay
+      if (
+        this.sim.elapsedSeconds >= this.nextGhostSampleT ||
+        this.sim.lapCompleted
+      ) {
+        this.ghostFramesRecorded.push({
+          t: Number(this.sim.elapsedSeconds.toFixed(2)),
+          d: Number(this.sim.distanceM.toFixed(2)),
+          v: Number(this.sim.velocityMs.toFixed(2)),
+        });
+        this.nextGhostSampleT += GHOST_SAMPLE_INTERVAL;
+      }
+
+      // Advance active Ghost Replay train (Personal Best gold or Physics Pace cyan)
+      if (this.ghostEnabled && this.activeGhost && this.ghostRig) {
+        const gSample = sampleGhostAtTime(
+          this.activeGhost,
+          this.sim.elapsedSeconds,
+          this.totalLength,
+          this.track.closed
+        );
+        if (gSample.active) {
+          this.ghostRig.setVisible(true);
+          this.positionGhostAt(gSample.distanceM);
+          this.ghostCurrentlyVisible = true;
+          this.lastGhostDeltaM = computeGhostDeltaM(
+            this.sim.distanceM,
+            gSample.distanceM,
+            this.totalLength,
+            this.track.closed
+          );
+        } else {
+          this.ghostRig.setVisible(false);
+          this.ghostCurrentlyVisible = false;
+          this.lastGhostDeltaM = null;
+        }
+      } else {
+        this.ghostRig?.setVisible(false);
+        this.ghostCurrentlyVisible = false;
+        this.lastGhostDeltaM = null;
+      }
+
       this.audio.updateRide(
         true,
         this.sim.velocityMs,
@@ -1703,7 +2252,9 @@ export class CoasterEngine {
         this.sim.braking,
         current.tangent.y,
         this.sim.verticalG,
-        simDt
+        simDt,
+        this.sim.lateralG,
+        this.weather
       );
 
       if (this.sim.lapCompleted) {
@@ -1719,6 +2270,26 @@ export class CoasterEngine {
             dominantWeather = k;
           }
         });
+        const grade = computeRideGrade(
+          finalScore,
+          this.ringsCollected,
+          this.ringDefs.length,
+          this.sim.topSpeedKmh
+        );
+        const ghostSave = saveBestGhostRun({
+          trackId: this.track.id,
+          kind: 'pb',
+          score: finalScore,
+          topSpeedKmh: Math.round(this.sim.topSpeedKmh),
+          elapsedSeconds: Number(this.sim.elapsedSeconds.toFixed(2)),
+          grade,
+          recordedAtIso: new Date().toISOString().slice(0, 10),
+          frames: this.ghostFramesRecorded,
+        });
+        if (ghostSave.saved) {
+          this.activeGhost = ghostSave.ghost;
+          this.ghostRig?.setColor(0xfbbf24);
+        }
         const results: RideResults = {
           trackId: this.track.id,
           trackName: this.track.name,
@@ -1731,15 +2302,11 @@ export class CoasterEngine {
           ringsCollected: this.ringsCollected,
           ringsTotal: this.ringDefs.length,
           elapsedSeconds: Number(this.sim.elapsedSeconds.toFixed(1)),
-          grade: computeRideGrade(
-            finalScore,
-            this.ringsCollected,
-            this.ringDefs.length,
-            this.sim.topSpeedKmh
-          ),
+          grade,
           maxCombo: this.maxCombo,
           weather: dominantWeather,
           weatherMultiplier: getWeatherMultiplier(dominantWeather),
+          newBestGhost: ghostSave.saved,
         };
         this.mode = 'gameover';
         this.callbacks.onLapComplete(results);
@@ -1750,7 +2317,26 @@ export class CoasterEngine {
     this.updateCamera(current, dt);
     this.updateWeatherVisuals(dt);
 
-    // Render frame (GPU uses EffectComposer bloom, software WebGL renders direct cleanly)
+    // Update speed-reactive radial motion blur & RGB chromatic aberration post-processing pass
+    if (this.speedFxPass) {
+      const targetFx = computeSpeedFxParams(
+        this.sim.velocityMs * 3.6,
+        this.sim.boosting,
+        this.sim.verticalG,
+        this.mode
+      );
+      const lerpAmt = Math.min(1, dt * 8.5);
+      this.smoothBlurFx += (targetFx.motionBlur - this.smoothBlurFx) * lerpAmt;
+      this.smoothChromaticFx += (targetFx.chromaticAberration - this.smoothChromaticFx) * lerpAmt;
+      this.smoothVignetteFx += (targetFx.vignette - this.smoothVignetteFx) * lerpAmt;
+      this.speedFxPass.uniforms.uBlurAmount.value = this.smoothBlurFx;
+      this.speedFxPass.uniforms.uChromaticAmount.value = this.smoothChromaticFx;
+      this.speedFxPass.uniforms.uVignette.value = this.smoothVignetteFx;
+      this.speedFxPass.enabled =
+        this.smoothBlurFx > 0.004 || this.smoothChromaticFx > 0.0001 || this.smoothVignetteFx > 0.004;
+    }
+
+    // Render frame (GPU uses EffectComposer bloom + speed FX, software WebGL renders direct cleanly)
     if (this.composer && !this.isSoftwareGl) {
       this.composer.render();
     } else {
@@ -1883,8 +2469,12 @@ export class CoasterEngine {
     this.controls.dispose();
     this.trackBuild?.dispose();
     this.trainRig?.dispose();
+    this.ghostRig?.dispose();
     this.textures.dispose();
     this.particleGeo.dispose();
+    this.particleMat.dispose();
+    this.smokeGeo.dispose();
+    this.smokeMat.dispose();
     this.audio.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

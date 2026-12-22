@@ -947,6 +947,90 @@ export function buildCoasterTrain(textures: ProceduralTextures, accentHex: strin
   };
 }
 
+export interface GhostTrainRig {
+  cars: THREE.Group[];
+  setColor: (hex: number) => void;
+  setVisible: (visible: boolean) => void;
+  dispose: () => void;
+}
+
+/**
+ * Builds a translucent holographic 5-car ghost coaster train (cyan for Track Pace, gold for Personal Best).
+ */
+export function buildGhostTrain(initialHex = 0x38bdf8): GhostTrainRig {
+  const cars: THREE.Group[] = [];
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+
+  const bodyMat = new THREE.MeshBasicMaterial({
+    color: initialHex,
+    transparent: true,
+    opacity: 0.34,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const wireMat = new THREE.MeshBasicMaterial({
+    color: initialHex,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.48,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  materials.push(bodyMat, wireMat);
+
+  const hullGeo = new THREE.BoxGeometry(1.88, 0.72, 2.45);
+  const canopyGeo = new THREE.BoxGeometry(1.62, 0.42, 1.3);
+  const noseGeo = new THREE.BoxGeometry(1.8, 0.56, 1.3);
+  const noseTipGeo = new THREE.CylinderGeometry(0.38, 0.8, 0.88, 10);
+  geometries.push(hullGeo, canopyGeo, noseGeo, noseTipGeo);
+
+  const carCount = 5;
+  for (let c = 0; c < carCount; c++) {
+    const car = new THREE.Group();
+    const hull = new THREE.Mesh(hullGeo, bodyMat);
+    hull.position.set(0, 0.68, -0.08);
+    const hullWire = new THREE.Mesh(hullGeo, wireMat);
+    hullWire.position.copy(hull.position);
+    car.add(hull, hullWire);
+
+    const canopy = new THREE.Mesh(canopyGeo, bodyMat);
+    canopy.position.set(0, 1.18, -0.22);
+    car.add(canopy);
+
+    if (c === 0) {
+      const nose = new THREE.Mesh(noseGeo, bodyMat);
+      nose.position.set(0, 0.56, 1.38);
+      nose.rotation.x = 0.16;
+      const tip = new THREE.Mesh(noseTipGeo, bodyMat);
+      tip.rotation.x = Math.PI / 2;
+      tip.scale.set(1.05, 1.0, 0.62);
+      tip.position.set(0, 0.44, 2.25);
+      car.add(nose, tip);
+    }
+
+    car.visible = false;
+    cars.push(car);
+  }
+
+  return {
+    cars,
+    setColor: (hex: number) => {
+      bodyMat.color.setHex(hex);
+      wireMat.color.setHex(hex);
+    },
+    setVisible: (visible: boolean) => {
+      cars.forEach((c) => {
+        c.visible = visible;
+      });
+    },
+    dispose: () => {
+      geometries.forEach((g) => g.dispose());
+      materials.forEach((m) => m.dispose());
+    },
+  };
+}
+
 /**
  * Builds the grand alpine timber-and-steel boarding Station House pavilion
  * positioned symmetrically around the track start (-12..8, y=7.5, z=0).

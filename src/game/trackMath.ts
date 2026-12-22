@@ -741,6 +741,8 @@ export const BUILDER_PIECES: BuilderPieceMeta[] = [
   { id: 'banked_turn_right', label: 'Overbank R', shortHint: '65° carve' },
   { id: 'boost', label: 'LIM Boost', shortHint: 'Launch strip' },
   { id: 'loop', label: '360° Loop', shortHint: 'Vertical loop' },
+  { id: 'double_loop', label: 'Double Loop', shortHint: 'Twin 360° loops' },
+  { id: 'corkscrew', label: 'Corkscrew', shortHint: 'Barrel inversion' },
   { id: 'helix_up', label: 'Helix Up', shortHint: 'Spiral climb' },
   { id: 'brake', label: 'Brakes', shortHint: 'Magnetic trim' },
 ];
@@ -933,7 +935,7 @@ export function appendBuilderPiece(nodes: TrackNode[], piece: BuilderPieceId): T
       pushRel(36, 0, last.y, 0, 'boost');
       break;
     case 'loop': {
-      // Crisp 7-point teardrop vertical loop with gentle lateral offset so steel tracks clear cleanly
+      // Crisp teardrop vertical loop with gentle lateral offset so steel tracks clear cleanly
       const base = last.y;
       const r = 13.0;
       pushRel(10, 0, base + 1.0, 0, 'normal');
@@ -944,6 +946,41 @@ export function appendBuilderPiece(nodes: TrackNode[], piece: BuilderPieceId): T
       pushRel(1, 3.2, base + r * 0.55, 0, 'normal');
       pushRel(11, 3.6, base + 0.8, 0, 'normal');
       pushRel(26, 3.8, base + 0.8, 0, 'normal');
+      break;
+    }
+    case 'double_loop': {
+      // Twin consecutive vertical 360° teardrop loops for high-speed inversion chains
+      const base = last.y;
+      const r1 = 12.2;
+      const r2 = 10.6;
+      pushRel(10, 0, base + 0.8, 0, 'normal');
+      pushRel(18.5, 0.5, base + r1 * 0.6, 0, 'normal');
+      pushRel(19, 1.1, base + r1 * 1.45, 0, 'normal');
+      pushRel(10, 1.9, base + r1 * 2.15, 0, 'normal', true);
+      pushRel(1, 2.6, base + r1 * 1.45, 0, 'normal');
+      pushRel(1.5, 3.2, base + r1 * 0.6, 0, 'normal');
+      pushRel(11, 3.6, base + 0.8, 0, 'normal');
+      pushRel(25, 3.8, base + 0.8, 0, 'normal');
+      // Loop 2
+      pushRel(35, 3.9, base + 0.8, 0, 'normal');
+      pushRel(42.5, 4.4, base + r2 * 0.6, 0, 'normal');
+      pushRel(43, 5.0, base + r2 * 1.45, 0, 'normal');
+      pushRel(35, 5.8, base + r2 * 2.12, 0, 'normal', true);
+      pushRel(27, 6.5, base + r2 * 1.45, 0, 'normal');
+      pushRel(27.5, 7.1, base + r2 * 0.6, 0, 'normal');
+      pushRel(36, 7.5, base + 0.8, 0, 'normal');
+      pushRel(49, 7.6, base + 0.8, 0, 'normal');
+      break;
+    }
+    case 'corkscrew': {
+      // Sweeping 360° inline barrel-roll / corkscrew inversion using smooth bankDeg twist
+      const base = last.y;
+      pushRel(12, 0.5, base + 2.8, 45, 'normal');
+      pushRel(24, 2.2, base + 8.5, 115, 'normal');
+      pushRel(36, 4.5, base + 12.2, 180, 'normal', true);
+      pushRel(48, 6.8, base + 8.5, 255, 'normal');
+      pushRel(60, 8.2, base + 2.8, 325, 'normal');
+      pushRel(74, 8.6, base + 0.6, 360, 'normal');
       break;
     }
     case 'helix_up': {
@@ -1013,6 +1050,40 @@ function buildLoopNodes(
 }
 
 /**
+ * Helper to generate a smooth 360° inline corkscrew / barrel-roll inversion.
+ */
+function buildCorkscrewNodes(
+  entry: Vec3,
+  dir: { x: number; z: number },
+  length: number,
+  height: number,
+  lateralSweep: number,
+  prefix: string
+): TrackNode[] {
+  const dLen = Math.hypot(dir.x, dir.z) || 1;
+  const nd = { x: dir.x / dLen, z: dir.z / dLen };
+  const right = { x: -nd.z, z: nd.x };
+  const pts: Array<[number, number, number, number, boolean?]> = [
+    [0.0, 0.0, 0.0, 0, false],
+    [0.18, 0.1, 0.32, 62, false],
+    [0.36, 0.35, 0.82, 130, false],
+    [0.5, 0.55, 1.0, 180, true],
+    [0.64, 0.78, 0.82, 238, false],
+    [0.82, 0.96, 0.32, 305, false],
+    [1.0, 1.0, 0.0, 360, false],
+  ];
+  return pts.map(([f, latF, hF, bankDeg, ring], idx) => ({
+    id: `${prefix}-${idx}`,
+    x: Math.round((entry.x + nd.x * length * f + right.x * lateralSweep * latF) * 10) / 10,
+    y: Math.round((entry.y + height * hF) * 10) / 10,
+    z: Math.round((entry.z + nd.z * length * f + right.z * lateralSweep * latF) * 10) / 10,
+    bankDeg,
+    segmentType: 'normal' as SegmentType,
+    hasRing: ring,
+  }));
+}
+
+/**
  * Four handcrafted, verified high-thrill steel rollercoaster presets set across Solaris Ridge.
  */
 export function getPresetTracks(): TrackDefinition[] {
@@ -1046,28 +1117,29 @@ export function getPresetTracks(): TrackDefinition[] {
     ],
   };
 
-  // 2. Crimson Loop — High-speed vertical looping coaster above the shoreline
+  // 2. Crimson Loop — High-speed DOUBLE vertical looping coaster above the shoreline
   const crimsonLoopNodes: TrackNode[] = [
     { id: 'cl-0', x: -12, y: 7.5, z: 0, bankDeg: 0, segmentType: 'station' },
     { id: 'cl-1', x: 8, y: 7.5, z: 0, bankDeg: 0, segmentType: 'station' },
     { id: 'cl-2', x: 26, y: 14, z: 2, bankDeg: 0, segmentType: 'lift' },
     { id: 'cl-3', x: 48, y: 36, z: 12, bankDeg: 0, segmentType: 'lift' },
     { id: 'cl-4', x: 64, y: 50, z: 22, bankDeg: 12, segmentType: 'normal', hasRing: true },
-    { id: 'cl-5', x: 76, y: 26, z: 14, bankDeg: 38, segmentType: 'normal' },
-    { id: 'cl-6', x: 72, y: 8.5, z: -12, bankDeg: 0, segmentType: 'boost' },
-    { id: 'cl-7', x: 58, y: 8.5, z: -36, bankDeg: 0, segmentType: 'boost' },
-    ...buildLoopNodes({ x: 46, y: 8.5, z: -42 }, { x: -1, z: -0.18 }, 12.2, 4.2, 'cl-loop'),
-    { id: 'cl-8', x: 2, y: 16, z: -56, bankDeg: 32, segmentType: 'normal', hasRing: true },
-    { id: 'cl-9', x: -32, y: 26, z: -46, bankDeg: 52, segmentType: 'normal' },
-    { id: 'cl-10', x: -58, y: 18, z: -24, bankDeg: 46, segmentType: 'normal', hasRing: true },
-    { id: 'cl-11', x: -52, y: 15, z: 8, bankDeg: 26, segmentType: 'normal' },
+    { id: 'cl-5', x: 78, y: 26, z: 12, bankDeg: 38, segmentType: 'normal' },
+    { id: 'cl-6', x: 76, y: 8.5, z: -16, bankDeg: 0, segmentType: 'boost' },
+    { id: 'cl-7', x: 68, y: 8.5, z: -40, bankDeg: 0, segmentType: 'boost' },
+    ...buildLoopNodes({ x: 56, y: 8.5, z: -48 }, { x: -1, z: -0.1 }, 11.8, 3.8, 'cl-loop-a'),
+    ...buildLoopNodes({ x: 24, y: 9.3, z: -55 }, { x: -1, z: -0.1 }, 10.6, 3.8, 'cl-loop-b'),
+    { id: 'cl-8', x: -14, y: 14, z: -60, bankDeg: 28, segmentType: 'normal', hasRing: true },
+    { id: 'cl-9', x: -42, y: 25, z: -48, bankDeg: 52, segmentType: 'normal' },
+    { id: 'cl-10', x: -64, y: 18, z: -24, bankDeg: 46, segmentType: 'normal', hasRing: true },
+    { id: 'cl-11', x: -56, y: 15, z: 8, bankDeg: 26, segmentType: 'normal' },
     { id: 'cl-12', x: -32, y: 8.2, z: 6, bankDeg: 0, segmentType: 'brake' },
   ];
 
   const crimsonLoop: TrackDefinition = {
     id: 'crimson-loop',
     name: 'Crimson Loop',
-    subtitle: 'Vertical 360° Loop · Overbank Horseshoe · Lake Boost',
+    subtitle: 'Double 360° Loops · Overbank Horseshoe · Lake Boost',
     accentColor: '#ef4444',
     railColor: '#e11d48',
     supportColor: '#1f2937',
@@ -1076,11 +1148,11 @@ export function getPresetTracks(): TrackDefinition[] {
     nodes: crimsonLoopNodes,
   };
 
-  // 3. Alpine Tempest — Double LIM launch coaster with canyon S-curves
+  // 3. Alpine Tempest — Double LIM launch coaster with a 360° inline corkscrew inversion
   const alpineTempest: TrackDefinition = {
     id: 'alpine-tempest',
     name: 'Alpine Tempest',
-    subtitle: 'Double LIM Launch · Low Lake Skim · Canyon Slalom',
+    subtitle: 'Double LIM Launch · 360° Corkscrew · Canyon Slalom',
     accentColor: '#06b6d4',
     railColor: '#0284c7',
     supportColor: '#cbd5e1',
@@ -1093,14 +1165,13 @@ export function getPresetTracks(): TrackDefinition[] {
       { id: 'at-3', x: 64, y: 20, z: -6, bankDeg: -38, segmentType: 'normal' },
       { id: 'at-4', x: 88, y: 44, z: -22, bankDeg: -14, segmentType: 'normal', hasRing: true },
       { id: 'at-5', x: 98, y: 12, z: -48, bankDeg: -56, segmentType: 'normal' },
-      { id: 'at-6', x: 70, y: 7.5, z: -62, bankDeg: 44, segmentType: 'boost', hasRing: true },
-      { id: 'at-7', x: 38, y: 8.5, z: -42, bankDeg: -52, segmentType: 'normal' },
-      { id: 'at-8', x: 6, y: 19, z: -66, bankDeg: 40, segmentType: 'normal', hasRing: true },
-      { id: 'at-9', x: -28, y: 12.0, z: -50, bankDeg: -48, segmentType: 'normal' },
-      { id: 'at-10', x: -60, y: 29, z: -36, bankDeg: -22, segmentType: 'normal', hasRing: true },
-      { id: 'at-11', x: -72, y: 18, z: -4, bankDeg: -60, segmentType: 'normal' },
-      { id: 'at-12', x: -56, y: 18, z: 22, bankDeg: -32, segmentType: 'normal' },
-      { id: 'at-13', x: -32, y: 7.8, z: 12, bankDeg: 0, segmentType: 'brake' },
+      { id: 'at-6', x: 74, y: 8.2, z: -62, bankDeg: 0, segmentType: 'boost' },
+      ...buildCorkscrewNodes({ x: 52, y: 8.6, z: -62 }, { x: -1, z: 0.08 }, 62, 11.5, 8.5, 'at-cork'),
+      { id: 'at-9', x: -28, y: 12.0, z: -50, bankDeg: 342, segmentType: 'normal' },
+      { id: 'at-10', x: -60, y: 29, z: -36, bankDeg: 348, segmentType: 'normal', hasRing: true },
+      { id: 'at-11', x: -72, y: 18, z: -4, bankDeg: 315, segmentType: 'normal' },
+      { id: 'at-12', x: -56, y: 18, z: 22, bankDeg: 332, segmentType: 'normal' },
+      { id: 'at-13', x: -32, y: 7.8, z: 12, bankDeg: 360, segmentType: 'brake' },
     ],
   };
 

@@ -5,17 +5,20 @@ import type {
   DailyChallenge,
   LiveTelemetry,
   SeasonMode,
+  TrailConfig,
   WeatherMode,
 } from '../game/types';
 import { formatChallengeMetric } from '../game/daily';
 import { SEASON_INFO } from '../game/seasons';
 import { WEATHER_INFO } from '../game/scoring';
 import {
+  Aperture,
   Award,
   Camera,
   CloudLightning,
   CloudSnow,
   Flower2,
+  Ghost,
   Hammer,
   Home,
   Leaf,
@@ -24,11 +27,13 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Snowflake,
+  Sparkles,
   Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { AudioMixerPanel } from './AudioMixerPanel';
+import { TrailSelector } from './TrailSelector';
 
 interface RideHudProps {
   telemetry: LiveTelemetry;
@@ -39,10 +44,15 @@ interface RideHudProps {
   muted: boolean;
   dailyChallenge?: DailyChallenge | null;
   weatherLocked?: boolean;
+  ghostEnabled?: boolean;
+  trailConfig: TrailConfig;
   onToggleMute: () => void;
   onChangeAudioMix: (mix: AudioMix) => void;
+  onChangeTrailConfig: (patch: Partial<TrailConfig>) => void;
   onCycleWeather: () => void;
   onCycleSeason: () => void;
+  onToggleGhost: () => void;
+  onOpenPhotoMode: () => void;
   onPause: () => void;
   onRestart: () => void;
   onCycleCamera: () => void;
@@ -66,10 +76,15 @@ export function RideHud({
   muted,
   dailyChallenge = null,
   weatherLocked = false,
+  ghostEnabled = true,
+  trailConfig,
   onToggleMute,
   onChangeAudioMix,
+  onChangeTrailConfig,
   onCycleWeather,
   onCycleSeason,
+  onToggleGhost,
+  onOpenPhotoMode,
   onPause,
   onRestart,
   onCycleCamera,
@@ -77,6 +92,7 @@ export function RideHud({
   onBackTitle,
 }: RideHudProps) {
   const [mixerOpen, setMixerOpen] = useState(false);
+  const [trailOpen, setTrailOpen] = useState(false);
 
   const gColor = telemetry.gWarning
     ? '#ef4444'
@@ -167,6 +183,31 @@ export function RideHud({
               </span>
             </div>
           )}
+          {telemetry.ghostActive && telemetry.ghostDeltaM !== null && (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-mono-num">
+              <Ghost
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ color: telemetry.ghostKind === 'pb' ? '#fbbf24' : '#38bdf8' }}
+              />
+              <span
+                className="font-semibold"
+                style={{
+                  color:
+                    telemetry.ghostDeltaM >= 0
+                      ? '#34d399'
+                      : telemetry.ghostKind === 'pb'
+                        ? '#fbbf24'
+                        : '#38bdf8',
+                }}
+              >
+                {telemetry.ghostDeltaM >= 0 ? '+' : ''}
+                {Math.round(telemetry.ghostDeltaM)}m
+              </span>
+              <span className="text-slate-400">
+                vs {telemetry.ghostKind === 'pb' ? 'PB' : 'Pace'}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Center transient thrill callout */}
@@ -228,6 +269,40 @@ export function RideHud({
             <button
               type="button"
               tabIndex={-1}
+              aria-label={ghostEnabled ? 'Hide ghost replay' : 'Show ghost replay'}
+              title={`Ghost Replay: ${ghostEnabled ? 'On' : 'Off'} (G)`}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleGhost();
+              }}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center border cursor-pointer transition-colors ${
+                ghostEnabled
+                  ? telemetry.ghostKind === 'pb'
+                    ? 'text-[#fbbf24] border-amber-400/45'
+                    : 'text-sky-300 border-sky-400/45'
+                  : 'text-slate-400 hover:text-white border-white/12'
+              }`}
+              style={{ background: 'rgba(11, 17, 26, 0.78)' }}
+            >
+              <Ghost className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Enter photo mode"
+              title="Photo Mode (F)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenPhotoMode();
+              }}
+              className="w-9 h-9 rounded-lg flex items-center justify-center text-slate-200 hover:text-[#fbbf24] border border-white/12 cursor-pointer transition-colors"
+              style={{ background: 'rgba(11, 17, 26, 0.78)' }}
+            >
+              <Aperture className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
               aria-label="Open track builder"
               title="Track Builder (B)"
               onClick={(e) => {
@@ -242,10 +317,30 @@ export function RideHud({
             <button
               type="button"
               tabIndex={-1}
+              aria-label="Cart trail options"
+              title="Cart Trail (T cycles style)"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setMixerOpen(false);
+                setTrailOpen((v) => !v);
+              }}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center border cursor-pointer transition-colors ${
+                trailOpen || trailConfig.style !== 'none'
+                  ? 'text-[#fbbf24] border-amber-400/45'
+                  : 'text-slate-200 hover:text-white border-white/12'
+              }`}
+              style={{ background: 'rgba(11, 17, 26, 0.78)' }}
+            >
+              <Sparkles className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
               aria-label="Audio mixer"
               title="Audio Mixer"
               onClick={(e) => {
                 e.currentTarget.blur();
+                setTrailOpen(false);
                 setMixerOpen((v) => !v);
               }}
               className={`w-9 h-9 rounded-lg flex items-center justify-center border cursor-pointer transition-colors ${
@@ -314,6 +409,10 @@ export function RideHud({
               <Home className="w-4 h-4" />
             </button>
           </div>
+
+          {trailOpen && (
+            <TrailSelector config={trailConfig} onChange={onChangeTrailConfig} />
+          )}
 
           {mixerOpen && (
             <AudioMixerPanel
@@ -394,7 +493,7 @@ export function RideHud({
             <span>{CAM_LABELS[telemetry.cameraMode]} (C)</span>
           </button>
           <span className="text-[11px] text-slate-200/80 hud-text-shadow">
-            Space Boost · A/D Lean · S Brake · L Season · V Weather
+            Space Boost · F Photo · G Ghost · T Trail · L Season · V Weather
           </span>
         </div>
       </div>

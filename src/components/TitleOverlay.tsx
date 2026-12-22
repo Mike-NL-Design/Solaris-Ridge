@@ -6,8 +6,10 @@ import type {
   SeasonMode,
   TimeOfDay,
   TrackDefinition,
+  TrailConfig,
   WeatherMode,
 } from '../game/types';
+import { TRAIL_COLORS, TRAIL_STYLES } from '../game/trails';
 import {
   Award,
   Calendar,
@@ -34,6 +36,7 @@ interface TitleOverlayProps {
   season: SeasonMode;
   audioMix: AudioMix;
   muted: boolean;
+  trailConfig: TrailConfig;
   dailyChallenge: DailyChallenge;
   dailyStreak: number;
   todayMedal: DailyMedal;
@@ -41,6 +44,7 @@ interface TitleOverlayProps {
   onSelectTimeOfDay: (tod: TimeOfDay) => void;
   onSelectWeather: (weather: WeatherMode) => void;
   onSelectSeason: (season: SeasonMode) => void;
+  onChangeTrailConfig: (patch: Partial<TrailConfig>) => void;
   onChangeAudioMix: (mix: AudioMix) => void;
   onToggleMute: () => void;
   onStartRide: () => void;
@@ -57,6 +61,7 @@ export function TitleOverlay({
   season,
   audioMix,
   muted,
+  trailConfig,
   dailyChallenge,
   dailyStreak,
   todayMedal,
@@ -64,6 +69,7 @@ export function TitleOverlay({
   onSelectTimeOfDay,
   onSelectWeather,
   onSelectSeason,
+  onChangeTrailConfig,
   onChangeAudioMix,
   onToggleMute,
   onStartRide,
@@ -87,7 +93,7 @@ export function TitleOverlay({
 
       {/* Left-third negative-space hero lockup */}
       <div className="relative z-10 flex-1 flex items-center px-8 md:px-14">
-        <div className="pointer-events-auto max-w-md w-full">
+        <div className="pointer-events-auto max-w-lg w-full">
           {/* Bespoke inline SVG crest & typographic title lockup */}
           <div className="mb-5">
             <svg
@@ -333,6 +339,48 @@ export function TitleOverlay({
               </button>
             </div>
 
+            <div className="flex items-center gap-1 whitespace-nowrap">
+              <span className="text-slate-400 w-14 shrink-0">Trail</span>
+              {TRAIL_STYLES.map((st) => {
+                const active = trailConfig.style === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    title={st.hint}
+                    onClick={() => onChangeTrailConfig({ style: st.id })}
+                    className={`px-2 py-1 rounded transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#f59e0b]/25 text-amber-200 border border-amber-400/45 font-semibold'
+                        : 'text-slate-300 hover:text-white hover:bg-white/10 border border-transparent'
+                    }`}
+                  >
+                    {st.shortLabel}
+                  </button>
+                );
+              })}
+              {trailConfig.style !== 'none' && (
+                <div className="flex items-center gap-1 ml-1.5 shrink-0">
+                  {TRAIL_COLORS.map((c) => {
+                    const active = trailConfig.color === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        aria-label={`Trail color: ${c.label}`}
+                        title={c.label}
+                        onClick={() => onChangeTrailConfig({ color: c.id })}
+                        className={`w-4 h-4 rounded-full transition-transform cursor-pointer border ${
+                          active ? 'scale-115 border-white' : 'border-white/30 hover:scale-105'
+                        }`}
+                        style={{ background: c.swatch }}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {mixerOpen && (
               <div className="pt-1">
                 <AudioMixerPanel
@@ -349,7 +397,7 @@ export function TitleOverlay({
 
       {/* Single flat, borderless control-hint line in bottom safe margin */}
       <div className="relative z-10 px-8 md:px-14 pb-5 flex items-center justify-between text-xs text-slate-200/85 hud-text-shadow">
-        <span>Space Boost · A/D Lean · S Brake · C Camera · L Season · V Weather · B Build · Esc Pause</span>
+        <span>Space Boost · A/D Lean · C Camera · F Photo · G Ghost · T Trail · L Season · V Weather · B Build · Esc Pause</span>
       </div>
     </div>
   );

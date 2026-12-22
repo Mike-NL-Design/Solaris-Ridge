@@ -1,5 +1,6 @@
 import type { AudioMix, SegmentType, WeatherMode } from './types';
 import { DEFAULT_AUDIO_MIX } from './scoring';
+import { computeRailSqueakParams, computeWindHowlParams } from './audioMath';
 
 /**
  * Procedural Web Audio sound & mixer engine for Solaris Ridge.
@@ -20,10 +21,21 @@ export class CoasterAudio {
   // Ride layers
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private windHowlGainA: GainNode | null = null;
+  private windHowlFilterA: BiquadFilterNode | null = null;
+  private windHowlGainB: GainNode | null = null;
+  private windHowlFilterB: BiquadFilterNode | null = null;
+  private squeakOsc1: OscillatorNode | null = null;
+  private squeakOsc2: OscillatorNode | null = null;
+  private squeakOscFilter: BiquadFilterNode | null = null;
+  private squeakToneGain: GainNode | null = null;
+  private squeakNoiseFilter: BiquadFilterNode | null = null;
+  private squeakNoiseGain: GainNode | null = null;
   private rumbleGain: GainNode | null = null;
   private rumbleFilter: BiquadFilterNode | null = null;
   private boostOsc: OscillatorNode | null = null;
   private boostGain: GainNode | null = null;
+  private latestGust = 0;
 
   // Weather layers
   private rainGain: GainNode | null = null;
@@ -178,6 +190,75 @@ export class CoasterAudio {
       this.boostGain.connect(this.rideGain);
       this.boostOsc.start();
 
+      // 3b. Dual-band resonant speed wind howl (Ride bus)
+      const howlSrcA = this.ctx.createBufferSource();
+      howlSrcA.buffer = this.pinkBuffer;
+      howlSrcA.loop = true;
+      this.windHowlFilterA = this.ctx.createBiquadFilter();
+      this.windHowlFilterA.type = 'bandpass';
+      this.windHowlFilterA.frequency.value = 340;
+      this.windHowlFilterA.Q.value = 5.8;
+      this.windHowlGainA = this.ctx.createGain();
+      this.windHowlGainA.gain.value = 0;
+      howlSrcA.connect(this.windHowlFilterA);
+      this.windHowlFilterA.connect(this.windHowlGainA);
+      this.windHowlGainA.connect(this.rideGain);
+      howlSrcA.start();
+
+      const howlSrcB = this.ctx.createBufferSource();
+      howlSrcB.buffer = this.pinkBuffer;
+      howlSrcB.loop = true;
+      this.windHowlFilterB = this.ctx.createBiquadFilter();
+      this.windHowlFilterB.type = 'bandpass';
+      this.windHowlFilterB.frequency.value = 720;
+      this.windHowlFilterB.Q.value = 8.2;
+      this.windHowlGainB = this.ctx.createGain();
+      this.windHowlGainB.gain.value = 0;
+      howlSrcB.connect(this.windHowlFilterB);
+      this.windHowlFilterB.connect(this.windHowlGainB);
+      this.windHowlGainB.connect(this.rideGain);
+      howlSrcB.start();
+
+      // 3c. Squeaking steel rail / wheel-flange friction nodes (Ride bus)
+      this.squeakOscFilter = this.ctx.createBiquadFilter();
+      this.squeakOscFilter.type = 'bandpass';
+      this.squeakOscFilter.frequency.value = 2150;
+      this.squeakOscFilter.Q.value = 5.5;
+      this.squeakToneGain = this.ctx.createGain();
+      this.squeakToneGain.gain.value = 0;
+
+      this.squeakOsc1 = this.ctx.createOscillator();
+      this.squeakOsc1.type = 'triangle';
+      this.squeakOsc1.frequency.value = 2150;
+
+      this.squeakOsc2 = this.ctx.createOscillator();
+      this.squeakOsc2.type = 'sawtooth';
+      this.squeakOsc2.frequency.value = 3200;
+      const partialGain = this.ctx.createGain();
+      partialGain.gain.value = 0.36;
+
+      this.squeakOsc1.connect(this.squeakOscFilter);
+      this.squeakOsc2.connect(partialGain);
+      partialGain.connect(this.squeakOscFilter);
+      this.squeakOscFilter.connect(this.squeakToneGain);
+      this.squeakToneGain.connect(this.rideGain);
+      this.squeakOsc1.start();
+      this.squeakOsc2.start();
+
+      const squeakNoiseSrc = this.ctx.createBufferSource();
+      squeakNoiseSrc.buffer = this.whiteBuffer;
+      squeakNoiseSrc.loop = true;
+      this.squeakNoiseFilter = this.ctx.createBiquadFilter();
+      this.squeakNoiseFilter.type = 'bandpass';
+      this.squeakNoiseFilter.frequency.value = 2100;
+      this.squeakNoiseFilter.Q.value = 14;
+      this.squeakNoiseGain = this.ctx.createGain();
+      this.squeakNoiseGain.gain.value = 0;
+      squeakNoiseSrc.connect(this.squeakNoiseFilter);
+      this.squeakNoiseFilter.connect(this.squeakNoiseGain);
+      this.squeakNoiseGain.connect(this.rideGain);
+      squeakNoiseSrc.start();
+
       // 4. Rain hiss (Weather bus)
       const rainSource = this.ctx.createBufferSource();
       rainSource.buffer = this.pinkBuffer;
@@ -294,11 +375,16 @@ export class CoasterAudio {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
     this.windGain?.gain.setTargetAtTime(0, now, 0.08);
+    this.windHowlGainA?.gain.setTargetAtTime(0, now, 0.09);
+    this.windHowlGainB?.gain.setTargetAtTime(0, now, 0.09);
+    this.squeakToneGain?.gain.setTargetAtTime(0, now, 0.06);
+    this.squeakNoiseGain?.gain.setTargetAtTime(0, now, 0.06);
     this.rumbleGain?.gain.setTargetAtTime(0, now, 0.08);
     this.boostGain?.gain.setTargetAtTime(0, now, 0.06);
   }
 
   public updateWeather(weather: WeatherMode, gustStrength: number, dt: number): void {
+    this.latestGust = gustStrength;
     if (!this.initialized || !this.ctx || !this.rainGain || !this.gustGain || !this.gustFilter) {
       return;
     }
@@ -402,7 +488,9 @@ export class CoasterAudio {
     braking: boolean,
     tangentY: number,
     verticalG: number,
-    dt: number
+    dt: number,
+    lateralG = 0,
+    weather: WeatherMode = 'clear'
   ): void {
     if (
       !this.initialized ||
@@ -424,9 +512,49 @@ export class CoasterAudio {
     const now = this.ctx.currentTime;
     const norm = Math.max(0, Math.min(1, speedMs / 46));
 
-    // Wind swells quadratically with speed
-    this.windGain.gain.setTargetAtTime(0.015 + norm * norm * 0.28, now, 0.07);
-    this.windFilter.frequency.setTargetAtTime(220 + norm * 1450, now, 0.08);
+    // Speed-reactive wind rush + dual-band resonant howling
+    const wind = computeWindHowlParams(speedMs, this.latestGust, weather, now);
+    this.windGain.gain.setTargetAtTime(wind.rushGain, now, 0.07);
+    this.windFilter.frequency.setTargetAtTime(wind.rushFreq, now, 0.08);
+    if (this.windHowlGainA && this.windHowlFilterA) {
+      this.windHowlGainA.gain.setTargetAtTime(wind.howlGainA, now, 0.09);
+      this.windHowlFilterA.frequency.setTargetAtTime(wind.howlFreqA, now, 0.11);
+      this.windHowlFilterA.Q.setTargetAtTime(wind.howlQA, now, 0.14);
+    }
+    if (this.windHowlGainB && this.windHowlFilterB) {
+      this.windHowlGainB.gain.setTargetAtTime(wind.howlGainB, now, 0.1);
+      this.windHowlFilterB.frequency.setTargetAtTime(wind.howlFreqB, now, 0.12);
+      this.windHowlFilterB.Q.setTargetAtTime(wind.howlQB, now, 0.14);
+    }
+
+    // Squeaking steel wheel-flange & brake friction resonance
+    const squeak = computeRailSqueakParams(
+      speedMs,
+      lateralG,
+      verticalG,
+      segmentType,
+      braking,
+      weather,
+      now
+    );
+    if (
+      this.squeakToneGain &&
+      this.squeakNoiseGain &&
+      this.squeakOsc1 &&
+      this.squeakOsc2 &&
+      this.squeakOscFilter &&
+      this.squeakNoiseFilter
+    ) {
+      this.squeakToneGain.gain.setTargetAtTime(squeak.toneGain, now, 0.045);
+      this.squeakNoiseGain.gain.setTargetAtTime(squeak.noiseGain, now, 0.05);
+      if (squeak.active) {
+        this.squeakOsc1.frequency.setTargetAtTime(squeak.freq1, now, 0.05);
+        this.squeakOsc2.frequency.setTargetAtTime(squeak.freq2, now, 0.05);
+        this.squeakOscFilter.frequency.setTargetAtTime(squeak.filterFreq, now, 0.06);
+        this.squeakNoiseFilter.frequency.setTargetAtTime(squeak.filterFreq, now, 0.06);
+        this.squeakNoiseFilter.Q.setTargetAtTime(squeak.noiseQ, now, 0.1);
+      }
+    }
 
     // Metallic track roar
     const brakeRasp = braking ? 0.14 : 0;

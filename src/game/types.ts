@@ -1,4 +1,4 @@
-export type GameMode = 'title' | 'playing' | 'paused' | 'builder' | 'scores' | 'gameover';
+export type GameMode = 'title' | 'playing' | 'paused' | 'photo' | 'builder' | 'scores' | 'gameover';
 
 export type CameraMode = 'first_person' | 'chase' | 'cinematic' | 'overview';
 
@@ -7,6 +7,36 @@ export type TimeOfDay = 'golden' | 'noon' | 'twilight';
 export type WeatherMode = 'clear' | 'rainstorm' | 'snowstorm';
 
 export type SeasonMode = 'spring' | 'summer' | 'autumn' | 'winter';
+
+export type PhotoFilterId = 'natural' | 'vintage' | 'noir' | 'vivid' | 'frost';
+
+export type GhostKind = 'pb' | 'pace';
+
+export type TrailStyleId = 'none' | 'neon_sparks' | 'smoke_flare' | 'comet_plasma' | 'frost_mist';
+
+export type TrailColorId = 'cyan' | 'magenta' | 'amber' | 'emerald' | 'prism';
+
+export interface TrailConfig {
+  style: TrailStyleId;
+  color: TrailColorId;
+}
+
+export interface GhostFrame {
+  t: number; // Elapsed seconds
+  d: number; // Distance along spline in meters
+  v: number; // Velocity in m/s
+}
+
+export interface GhostRun {
+  trackId: string;
+  kind: GhostKind;
+  score: number;
+  topSpeedKmh: number;
+  elapsedSeconds: number;
+  grade: 'S+' | 'S' | 'A' | 'B' | 'C';
+  recordedAtIso: string;
+  frames: GhostFrame[];
+}
 
 export interface AudioMix {
   master: number; // 0..1
@@ -76,6 +106,8 @@ export type BuilderPieceId =
   | 'hill'
   | 'boost'
   | 'loop'
+  | 'double_loop'
+  | 'corkscrew'
   | 'helix_up'
   | 'brake';
 
@@ -178,6 +210,9 @@ export interface LiveTelemetry {
   weather: WeatherMode;
   weatherMultiplier: number;
   windGust: number;
+  ghostActive: boolean;
+  ghostKind: GhostKind | null;
+  ghostDeltaM: number | null;
 }
 
 export interface RideResults {
@@ -199,6 +234,7 @@ export interface RideResults {
   isDaily?: boolean;
   dailyDate?: string;
   dailyMedal?: DailyMedal;
+  newBestGhost?: boolean;
 }
 
 export interface ScoreEntry {
